@@ -145,4 +145,21 @@ menu "CC1101 Radio"
             the envelope inside a long mark and the slicer chops the pulse when it is
             disabled (measured on the bench).
 
+    config CC1101_RX_FRAME_GAP_US
+        int "RX frame delimiter: space at least this long (us)"
+        range 1000 100000
+        default 4000
+        help
+            The RX task splits every RMT capture into frames at each space (carrier off)
+            lasting at least this long, and logs / hands over each frame on its own
+            (the delimiter itself is not part of the frame). Legit marks and spaces are
+            420/780 us (quantised ~400/800 us) and the CasaFan inter-frame gap is
+            9600 us, so 4000 keeps every frame whole. Keep it below the 10 ms RX idle
+            that ends a capture.
+    
+    config CC1101_PRINT_RAW_TIMINGS
+        bool "Print raw timings in console"
+        default n
+        help
+            This enables printing raw timings of each RMT frame in console.
 endmenu

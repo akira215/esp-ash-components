@@ -10,8 +10,10 @@
 
 #include "cc1101.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -145,36 +147,62 @@ const char *const kRawTag = "remote.raw";
 /// what ESPHome's ESP32InternalGPIOPin::pin_mode does for its begin_tx/begin_rx).
 gpio_hal_context_t s_gpioHal = { GPIO_HAL_GET_HW(0) };
 
-/// @brief Print a raw timing vector like ESPHome's RawDumper, but in hex:
-///        "Received Raw: 1A4 -1A4 30C ..." (marks positive, spaces negative, microseconds,
-///        upper case hex without 0x) in ~256 byte chunks. The trailing idle entry is not
-///        printed (it only terminates the frame).
+/// @brief ESPHome's buf_append_printf(): append a formatted string to buf, return the new
+///        position capped at size (a full buffer reports size, so the caller knows to flush)
+__attribute__((format(printf, 4, 5)))
+size_t bufAppendPrintf(char *buf, size_t size, size_t pos, const char *fmt, ...)
+{
+    if (pos >= size) {
+        return size;
+    }
+    va_list args;
+    va_start(args, fmt);
+    const int written = vsnprintf(buf + pos, size - pos, fmt, args);
+    va_end(args);
+    if (written < 0) {
+        return pos;
+    }
+    return std::min(pos + static_cast<size_t>(written), size);
+}
+
+/// @brief Print a raw timing vector exactly like ESPHome's remote_base RawDumper (release
+///        2026.12.2): "Received Raw: 420, -420, 780, ..." - decimal, ", " separated, marks
+///        positive, spaces negative, microseconds, 256 byte buffer with a two space indented
+///        continuation line when it fills up. The trailing idle entry is not printed (it
+///        only terminates the frame).
 void logRawTimings(const std::vector<int32_t>& timings)
 {
     if (timings.size() < 2) {
         return;
     }
-    const size_t last = timings.size() - 1;   // the appended +/-idleUs entry is not part of the frame
-    std::string line = "Received Raw:";
-    for (size_t i = 0; i < last; ++i) {
+    const size_t count = timings.size() - 1U;   // the appended +/-idleUs entry is not part of the frame
+
+    char buffer[256];
+    size_t pos = bufAppendPrintf(buffer, sizeof(buffer), 0, "Received Raw: ");
+    for (size_t i = 0; i < count; ++i) {
         const int32_t value = timings[i];
-        const uint32_t magnitude = (value < 0) ? static_cast<uint32_t>(-value)
-                                               : static_cast<uint32_t>(value);
-        char text[16] = {};
-        if (value < 0) {
-            (void)snprintf(text, sizeof(text), "-%" PRIX32, magnitude);
+        const size_t prevPos = pos;
+
+        if ((i + 1U) < count) {
+            pos = bufAppendPrintf(buffer, sizeof(buffer), pos, "%" PRId32 ", ", value);
         } else {
-            (void)snprintf(text, sizeof(text), "%" PRIX32, magnitude);
+            pos = bufAppendPrintf(buffer, sizeof(buffer), pos, "%" PRId32, value);
         }
-        // one space + the value must fit, otherwise flush and continue on the next line
-        if ((line.size() + 1U + std::strlen(text)) > 250U) {
-            ESP_LOGI(kRawTag, "%s", line.c_str());
-            line = " ";
+
+        if (pos >= (sizeof(buffer) - 1U)) {
+            // buffer full: drop the partial value, flush and continue with a two space indent
+            buffer[prevPos] = '\0';
+            ESP_LOGI(kRawTag, "%s", buffer);
+            if ((i + 1U) < count) {
+                pos = bufAppendPrintf(buffer, sizeof(buffer), 0, "  %" PRId32 ", ", value);
+            } else {
+                pos = bufAppendPrintf(buffer, sizeof(buffer), 0, "  %" PRId32, value);
+            }
         }
-        line += ' ';
-        line += text;
     }
-    ESP_LOGI(kRawTag, "%s", line.c_str());
+    if (pos != 0U) {
+        ESP_LOGI(kRawTag, "%s", buffer);
+    }
 }
 } // namespace
 
@@ -1537,8 +1565,8 @@ void Cc1101::_handleRawFrame()
     }
 
     // ESPHome remote_receiver decode_rmt_(): merge equal levels and segments shorter than
-    // the glitch filter, drop what stays below the filter, stop at the first duration 0,
-    // then append the idle time that closed the frame.
+    // the glitch filter, drop what stays below the filter, stop at the first duration 0.
+    // The capture is split into frames at every long space (CONFIG_CC1101_RX_FRAME_GAP_US).
     const uint32_t filterUs = _rxFilterUs;
     std::vector<int32_t> timings;
     timings.reserve((count * 2U) + 1U);
@@ -1577,15 +1605,49 @@ void Cc1101::_handleRawFrame()
     if (timings.empty()) {
         return;
     }
-    push(idleLevel, _rxIdleUs);   // trailing idle entry: marks the end of the raw frame
 
-    _rawFrames = _rawFrames + 1U;
-    ESP_LOGD(TAG, "RX raw frame: %zu symbols, %zu timings",
-             static_cast<size_t>(count), timings.size());
-    logRawTimings(timings);
-    if (_rawCallback) {
-        _rawCallback(timings);
+    // A space (carrier off) at least CONFIG_CC1101_RX_FRAME_GAP_US long is a frame
+    // delimiter: each frame is the data between two delimiters, closed by the +/-idle
+    // terminator ESPHome appends (the level opposite to the last pulse), then logged and
+    // handed to the registered callback on its own.
+    const uint32_t gapUs = static_cast<uint32_t>(CONFIG_CC1101_RX_FRAME_GAP_US);
+    std::vector<int32_t> frame;
+    frame.reserve(timings.size());
+    size_t frames = 0U;
+
+    auto emitFrame = [this, &frame, &frames]() {
+        if (frame.size() < 2U) {
+            frame.clear();   // nothing (or noise) between two delimiters
+            return;
+        }
+        const bool lastIsMark = frame.back() > 0;
+        frame.push_back(lastIsMark ? -static_cast<int32_t>(_rxIdleUs)
+                                   : static_cast<int32_t>(_rxIdleUs));
+        frames = frames + 1U;
+        _rawFrames = _rawFrames + 1U;
+
+#ifdef CONFIG_CC1101_PRINT_RAW_TIMINGS
+        logRawTimings(frame);
+#endif
+
+        if (_rawCallback) {
+            _rawCallback(frame);
+        }
+        frame.clear();
+    };
+
+    for (const int32_t value : timings) {
+        const bool isGap = (value < 0) && (static_cast<uint32_t>(-value) >= gapUs);
+        if (isGap) {
+            emitFrame();   // close the frame; the delimiter itself is not part of it
+        } else {
+            frame.push_back(value);
+        }
     }
+    emitFrame();   // trailing chunk when the capture does not end with a delimiter
+
+    ESP_LOGD(TAG, "RX capture: %zu symbols, %zu timings, %zu frames",
+             static_cast<size_t>(count), timings.size(), frames);
 }
 
 void Cc1101::_logRxStatus()

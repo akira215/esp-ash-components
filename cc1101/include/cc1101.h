@@ -392,8 +392,10 @@ public:
     /// @note Mirrors ESPHome's ESP32 RMT receiver: 1 MHz resolution, kRmtRxSymbols symbols
     ///       per receive job (96 = the ESP32-C6 default), filter and idle handled by the
     ///       RMT hardware (signal_range_min_ns / max_ns). The symbol stream is converted to
-    ///       signed microseconds (mark > 0, space < 0) with one trailing +/-idleUs entry,
-    ///       logged as `Received Raw: ...` and handed to the registered callback.
+    ///       signed microseconds (mark > 0, space < 0), then split into frames at every
+    ///       space of at least CONFIG_CC1101_RX_FRAME_GAP_US (the delimiter is not part of
+    ///       the frame). Every frame is logged as `Received Raw: ...` and handed to the
+    ///       registered callback on its own, with one trailing +/-idleUs entry.
     ///       GPIO wired to GDO2 (the CC1101 serial data output in RX)
     esp_err_t startRawRx(uint32_t filterUs = kRxFilterUs,
                          uint32_t idleUs = kRxIdleUs);
@@ -409,8 +411,10 @@ public:
     /// @brief Register the raw timing handler called for every received frame.
     /// @param func pointer to the method ex: &Main::onRaw
     /// @param instance instance of the object for this handler (ex: this)
-    /// @note the callback is invoked from the RX task context with the signed timings
-    ///       (mark > 0, space < 0, one trailing +/-kRxIdleUs entry, like ESPHome's `on_raw`).
+    /// @note the callback is invoked from the RX task context once per frame with the
+    ///       signed timings of that frame (mark > 0, space < 0, one trailing +/-kRxIdleUs
+    ///       entry, like ESPHome's `on_raw`). Frames are delimited by spaces of at least
+    ///       CONFIG_CC1101_RX_FRAME_GAP_US, which are not part of the vector.
     ///       Register it before startRawRx().
     template<typename C>
     void registerRawCallback(void (C::* func)(const std::vector<int32_t>&), C* instance) {
