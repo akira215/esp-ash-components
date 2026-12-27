@@ -1,0 +1,148 @@
+menu "CC1101 Radio"
+
+    config CC1101_SPI_HOST
+        int "SPI host of the CC1101 (1 = SPI2_HOST, 2 = SPI3_HOST)"
+        range 1 2
+        default 1
+        help
+            Index of the SPI peripheral. 1 = SPI2_HOST is the only usable host on
+            the ESP32-C6 (SPI1 is reserved for flash). The board wires SCLK/SI/SO
+            to GPIO6/7/2, the FSPI IOMUX pins, so SPI2 runs at full speed.
+
+    config CC1101_PIN_SCK
+        int "CC1101 SCLK GPIO (IC1 pin 1)"
+        range 0 30
+        default 6
+        help
+            GPIO connected to CC1101 SCLK. 6 is the board default (FSPICLK).
+
+    config CC1101_PIN_MOSI
+        int "CC1101 SI / MOSI GPIO (IC1 pin 20)"
+        range 0 30
+        default 7
+        help
+            GPIO connected to CC1101 SI. 7 is the board default (FSPID).
+
+    config CC1101_PIN_MISO
+        int "CC1101 SO / GDO1 / MISO GPIO (IC1 pin 2)"
+        range 0 30
+        default 2
+        help
+            GPIO connected to CC1101 SO. 2 is the board default (FSPIQ).
+
+    config CC1101_PIN_CS
+        int "CC1101 CSN GPIO (IC1 pin 7, software chip select)"
+        range 0 30
+        default 16
+        help
+            GPIO connected to CC1101 CSN. 16 is the board default, driven by
+            software because a CC1101 burst must keep CSn low.
+
+    config CC1101_SPI_CLOCK_HZ
+        int "SPI clock in Hz (burst access max 6.5 MHz on CC1101)"
+        range 100000 6500000
+        default 4000000
+        help
+            SCLK frequency driven into the CC1101. Datasheet SWRS061I allows
+            10 MHz for single accesses and 6.5 MHz for burst accesses; 4 MHz is
+            the safe board default. Does not affect the RF timing of the pulses.
+
+    config CC1101_PIN_GDO0
+        int "CC1101 GDO0 GPIO (IC1 pin 6, async serial data in for TX)"
+        range 0 30
+        default 4
+        help
+            GPIO connected to CC1101 GDO0. 4 is the board default.
+
+    config CC1101_PIN_GDO2
+        int "CC1101 GDO2 GPIO (IC1 pin 3, IRQ / async serial data out)"
+        range 0 30
+        default 5
+        help
+            GPIO connected to CC1101 GDO2. 5 is the board default.
+
+    config CC1101_FREQUENCY_HZ
+        int "Carrier frequency in Hz (ESPHome 'frequency:', 300 - 928 MHz)"
+        range 300000000 928000000
+        default 433920000
+        help
+            Carrier frequency loaded by the radio profile. The band selects the
+            TI DN013 PA table: 300-348 MHz -> 315, 378-464 MHz -> 433, 779-899 MHz -> 868,
+            900-928 MHz -> 915; a frequency in a gap keeps PATABLE byte 0xC0.
+
+    config CC1101_OUTPUT_POWER_DBM
+        int "Output power in dBm (ESPHome 'output_power:', -30 to 11)"
+        range -30 11
+        default 10
+        help
+            PA power setpoint of the profile. It is quantised to the nearest row of the
+            PA table of the frequency band (433.92 MHz: 10 dBm -> 0xC0 = +9.9 dBm).
+            The value reached is printed in the "Radio profile:" log line.
+
+    config CC1101_SYMBOL_RATE_BAUD
+        int "Symbol rate in baud (ESPHome 'symbol_rate:', 600 - 500000)"
+        range 600 500000
+        default 5000
+        help
+            Programmed through MDMCFG4.DRATE_E / MDMCFG3.DRATE_M (5000 Bd -> DRATE_E 7,
+            DRATE_M 147 = 4996.3 Bd).
+
+    config CC1101_FILTER_BANDWIDTH_HZ
+        int "RX channel filter bandwidth in Hz (ESPHome 'filter_bandwidth:', 58000 - 812000)"
+        range 58000 812000
+        default 203000
+        help
+            Programmed through MDMCFG4.CHANBW_E / MDMCFG4.CHANBW_M
+            (203000 Hz -> CHANBW_E 2, CHANBW_M 0).
+
+    config CC1101_IF_FREQUENCY_HZ
+        int "IF frequency in Hz (ESPHome 'if_frequency:', 25000 - 788000)"
+        range 25000 788000
+        default 153000
+        help
+            Programmed through FSCTRL1.FREQ_IF = f_if * 2^10 / 26 MHz
+            (153000 Hz -> 6). Every legal value maps to 0 - 31.
+
+    choice CC1101_MODULATION
+        prompt "Modulation format (ESPHome 'modulation_type:')"
+        default CC1101_MOD_ASK_OOK
+        help
+            MDMCFG2.MOD_FORMAT. ASK/OOK also sets FREND0.PA_POWER = 1 (PATABLE[1]) and
+            keeps the 433 MHz CasaFan protocol; the FSK/MSK formats set PA_POWER = 0
+            (PATABLE[0]) and use the profile's default deviation.
+
+        config CC1101_MOD_2FSK
+            bool "2-FSK"
+
+        config CC1101_MOD_GFSK
+            bool "GFSK"
+
+        config CC1101_MOD_ASK_OOK
+            bool "ASK/OOK"
+
+        config CC1101_MOD_4FSK
+            bool "4-FSK"
+
+        config CC1101_MOD_MSK
+            bool "MSK"
+    endchoice
+
+    # Hidden variable int that get the result of CC1101_MODULATION
+    config CC1101_MODULATION_MODE
+        int
+        default 0  if CC1101_MOD_2FSK
+        default 1  if CC1101_MOD_GFSK
+        default 3  if CC1101_MOD_ASK_OOK
+        default 4  if CC1101_MOD_4FSK
+        default 7  if CC1101_MOD_MSK
+       
+
+    config CC1101_DC_BLOCKING_FILTER
+        bool "Digital DC blocking filter on (ESPHome 'dc_blocking_filter:')"
+        default y
+        help
+            Clears MDMCFG2.DEM_DCFILT_OFF. Keep it on for ASK/OOK: the high pass droops
+            the envelope inside a long mark and the slicer chops the pulse when it is
+            disabled (measured on the bench).
+
+endmenu
