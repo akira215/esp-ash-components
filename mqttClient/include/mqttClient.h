@@ -51,6 +51,8 @@ public:
     void stop();
     void sendData(const std::string& topic, const std::string& data, 
                                         int qos = 0, int retain = 0);
+    void enqueueData(const std::string& topic, const std::string& data, 
+                                        int qos, int retain, bool store = true);
     esp_mqtt_client_handle_t getClient() { return _client; }
 
     bool isConnected() { return _isConnected; }

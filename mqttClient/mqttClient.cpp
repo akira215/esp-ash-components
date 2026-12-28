@@ -252,19 +252,42 @@ void MqttClient::markAllTopicSubscribed(bool subscribed) {
 
 
 
-void MqttClient::sendData(const std::string& topic, const std::string& data, int qos, int retain)
+void MqttClient::sendData(const std::string& topic, const std::string& data, 
+                                                        int qos, int retain)
 {
     if(!_isConnected)
         return;
 
-    int msg_id = esp_mqtt_client_publish(_client, topic.c_str(), data.c_str(), 0, qos, retain);
+    int msg_id = esp_mqtt_client_publish(_client, topic.c_str(), data.c_str(), 
+                                                    data.length(), qos, retain);
 
-	if (msg_id == 0) 
+	if (msg_id < 0)
+        ESP_LOGW(TAG, "Error while sending data, return code: %d", msg_id);
+	else {
+        ESP_LOGD(TAG, "Sent Data topic=%s, msg_id=%d, %zu bytes", 
+                                    topic.c_str(), msg_id, data.length());
         ESP_LOGV(TAG, "Sent Data: %s", data.c_str());
-	else 
-        ESP_LOGD(TAG, "Error msg_id:%d while sending data", msg_id);
+    }
+        
 }
 
+void MqttClient::enqueueData(const std::string& topic, const std::string& data, 
+                                                        int qos, int retain, bool store)
+{
+    if(!_isConnected)
+        return;
+
+    int msg_id = esp_mqtt_client_enqueue(_client, topic.c_str(), data.c_str(),
+                                                    data.length(), qos, retain, store);
+
+	if (msg_id < 0)
+        ESP_LOGW(TAG, "Error while enqueueing data, return code: %d", msg_id);
+	else {
+        ESP_LOGD(TAG, "Enqueued Data topic=%s, msg_id=%d, %zu bytes", 
+                                    topic.c_str(), msg_id, data.length());
+        ESP_LOGV(TAG, "Enqueued Data: %s", data.c_str());
+    }
+}
 
 /// post data////////////////////////////////////////
 void MqttClient::postData(int msgId, std::string topic, std::string data)
