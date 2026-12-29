@@ -170,6 +170,7 @@ size_t bufAppendPrintf(char *buf, size_t size, size_t pos, const char *fmt, ...)
 ///        positive, spaces negative, microseconds, 256 byte buffer with a two space indented
 ///        continuation line when it fills up. The trailing idle entry is not printed (it
 ///        only terminates the frame).
+#ifdef CONFIG_CC1101_PRINT_RAW_TIMINGS
 void logRawTimings(const std::vector<int32_t>& timings)
 {
     if (timings.size() < 2) {
@@ -204,6 +205,7 @@ void logRawTimings(const std::vector<int32_t>& timings)
         ESP_LOGI(kRawTag, "%s", buffer);
     }
 }
+#endif // CONFIG_CC1101_PRINT_RAW_TIMINGS
 } // namespace
 
 Cc1101::Cc1101()
