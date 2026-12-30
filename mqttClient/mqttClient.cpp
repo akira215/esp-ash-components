@@ -132,6 +132,21 @@ MqttClient::MqttClient()
     mqtt_cfg.credentials.username = CONFIG_MQTT_USERNAME;
     mqtt_cfg.credentials.authentication.password = CONFIG_MQTT_PASSWORD;
 
+    // 1. Buffer size to fit the ~1,150-byte discovery JSON cleanly
+    mqtt_cfg.buffer.size = CONFIG_MQTT_BUFFER_SIZE;
+    mqtt_cfg.buffer.out_size = CONFIG_MQTT_BUFFER_SIZE;
+
+    if constexpr ((!std::string_view(CONFIG_MQTT_LAST_WILL_MSG).empty())&&
+                (!std::string_view(CONFIG_MQTT_LAST_WILL_TOPIC).empty())){
+        ESP_LOGI(TAG, "Setting Last Will and Testament (LWT) topic: %s, message: %s", 
+                    CONFIG_MQTT_LAST_WILL_TOPIC, CONFIG_MQTT_LAST_WILL_MSG);
+        mqtt_cfg.session.last_will.topic = CONFIG_MQTT_LAST_WILL_TOPIC;
+        mqtt_cfg.session.last_will.msg = CONFIG_MQTT_LAST_WILL_MSG;
+        mqtt_cfg.session.last_will.msg_len = sizeof(CONFIG_MQTT_LAST_WILL_MSG) - 1;
+        mqtt_cfg.session.last_will.qos = 1;
+        mqtt_cfg.session.last_will.retain = 1;
+    }
+
     _client = esp_mqtt_client_init(&mqtt_cfg);
 
     /* The last argument may be used to pass data to the event handler, in this example mqtt_event_handler */

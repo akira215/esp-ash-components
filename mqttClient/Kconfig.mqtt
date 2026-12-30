@@ -12,6 +12,24 @@ menu "Mqtt Configuration"
         help
             Enter the port of the MQTT broker server
     
+    config MQTT_BUFFER_SIZE
+        int "Buffer size for MQTT (both in and out)"
+        default 1024
+        help
+            It is important for long configuration files in particular
+    
+    config MQTT_LAST_WILL_TOPIC
+        string "Topic to publish last will to be sent (Broker sends this if ESP disconnects unexpectedly)"
+        default ""
+        help
+            Let it empty to not use Last Will and Testament
+    
+    config MQTT_LAST_WILL_MSG
+        string "Last will message to be sent (Broker sends this if ESP disconnects unexpectedly)"
+        default ""
+        help
+            Let it empty to not use Last Will and Testament
+    
     config MQTT_USERNAME
         string "MQTT Credential username"
         default "mqtt-user"

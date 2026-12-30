@@ -23,6 +23,12 @@ public:
     /// @brief attribute update callback type 
     using threadCallback_t = std::function<void(esp_openthread_event_t)>;      // event_id
 
+    enum class Ip6Kind : uint8_t {
+        MeshLocalEid,  ///< fd<mesh-prefix>::<IID> — routable in the mesh / from the border router (default)
+        OnMeshGlobal,  ///< SLAAC/DHCPv6 address from the border router on-mesh prefix, if any
+        Any            ///< OnMeshGlobal if present, else MeshLocalEid
+    };
+
 private:
     otInstance* _instance    = nullptr;
 
@@ -53,6 +59,11 @@ public:
             handler(event_id);
         }
     }
+
+    /// @brief Device IPv6 address as text (RFC 5952 compressed, no zone id).
+    /// @return the address, or an empty string when it is not available
+    ///         (stack not initialised, no such address, OT lock not acquired).
+    std::string getIpv6(Ip6Kind kind = Ip6Kind::MeshLocalEid);
 
 private:
     static void thread_event_handler(void* arg, esp_event_base_t event_base, 

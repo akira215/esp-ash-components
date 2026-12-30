@@ -18,6 +18,7 @@
 #include "esp_openthread_netif_glue.h"
 
 #include "openthread/dataset.h"
+#include "openthread/ip6.h"
 #include "openthread/logging.h"
 #include "esp_vfs_eventfd.h"
 
@@ -59,14 +60,13 @@ void Thread::thread_event_handler(void* arg, esp_event_base_t event_base, int32_
         case OPENTHREAD_EVENT_GOT_IP6:
             {
                 ESP_LOGI(TAG, "OpenThread interface obtained an IPv6 address");
-                const otNetifAddress *unicastAddrs = otIp6GetUnicastAddresses(instance->getOtInstance());
-                for (const otNetifAddress *addr = unicastAddrs; addr; addr = addr->mNext) {
-                    char addr_str[OT_IP6_ADDRESS_STRING_SIZE];
-                    otIp6AddressToString(&addr->mAddress, addr_str, sizeof(addr_str));
-                    // Skip link-local (fe80::) and mesh-local RLOC (0000:00ff:fe00) addresses
-                    if (!addr->mRloc && addr->mAddress.mFields.m8[0] != 0xfe) {
-                        ESP_LOGI("THREAD_IP", "Routable IPv6 Address: %s", addr_str);
-                    }
+                // Best routable address: an on-mesh SLAAC / DHCPv6 address (border router
+                // prefix) when the network advertises one, the mesh-local EID otherwise.
+                // getIpv6() takes the OpenThread API lock itself (link-local, RLOC and
+                // anycast locator addresses are never returned)
+                std::string ipv6 = instance->getIpv6(Thread::Ip6Kind::Any);
+                if (!ipv6.empty()) {
+                    ESP_LOGI(TAG, "IP Routable IPv6 Address: %s", ipv6.c_str());
                 }
                 instance->startOtaTask();
             }
@@ -366,6 +366,62 @@ void Thread::init()
     xTaskCreate(Thread::thread_loop_task, "OpenThread Loop", 5120, NULL, 5, NULL);
 }
 
+
+// Public: return the IPv6 address of the device as text (RFC 5952 compressed, no zone id)
+//   Ip6Kind::MeshLocalEid : the mesh-local EID (fd<mesh-prefix>::<IID>), routable in the mesh
+//                           and from the border router, stable across role / parent changes
+//   Ip6Kind::OnMeshGlobal : a valid and preferred SLAAC / DHCPv6 address built from the
+//                           border router on-mesh prefix, when the network advertises one
+//   Ip6Kind::Any          : OnMeshGlobal when available, MeshLocalEid otherwise
+// Return an empty string when the stack is not initialised, the IPv6 interface is not
+// enabled, no matching address exists or the OpenThread API lock cannot be acquired
+std::string Thread::getIpv6(Ip6Kind kind)
+{
+    if (_instance == nullptr) {
+        return {};
+    }
+
+    std::string result;
+
+    // Every OpenThread API taking an otInstance must be called under the OT API lock
+    // (recursive mutex: calling this from an OpenThread event handler is safe)
+    if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(1000))) {
+        ESP_LOGW(TAG, "getIpv6: OpenThread API lock not acquired");
+        return {};
+    }
+
+    char addr_str[OT_IP6_ADDRESS_STRING_SIZE];
+
+    if (otIp6IsEnabled(_instance)) {
+        // External on-mesh address (SLAAC / DHCPv6) coming from the border router prefix
+        if (kind != Ip6Kind::MeshLocalEid) {
+            const otNetifAddress *unicastAddrs = otIp6GetUnicastAddresses(_instance);
+            for (const otNetifAddress *addr = unicastAddrs; addr != nullptr; addr = addr->mNext) {
+                if (addr->mValid && addr->mPreferred && !addr->mMeshLocal &&
+                        !otIp6IsLinkLocalUnicast(&addr->mAddress)) {
+                    otIp6AddressToString(&addr->mAddress, addr_str,
+                                         static_cast<uint16_t>(sizeof(addr_str)));
+                    result = addr_str;
+                    break;
+                }
+            }
+        }
+
+        // Mesh-local EID: the address routable locally (mesh and border router host)
+        if (result.empty() && (kind != Ip6Kind::OnMeshGlobal)) {
+            const otIp6Address *meshLocalEid = otThreadGetMeshLocalEid(_instance);
+            if ((meshLocalEid != nullptr) && !otIp6IsAddressUnspecified(meshLocalEid)) {
+                otIp6AddressToString(meshLocalEid, addr_str,
+                                     static_cast<uint16_t>(sizeof(addr_str)));
+                result = addr_str;
+            }
+        }
+    }
+
+    esp_openthread_lock_release();
+
+    return result;
+}
 
 void Thread::startOtaTask()
 {
